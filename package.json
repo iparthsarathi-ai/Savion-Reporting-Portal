@@ -10,11 +10,14 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "grant-admin": "node --env-file-if-exists=.env.local scripts/grant-admin.js"
+    "grant-admin": "node --env-file-if-exists=.env.local scripts/grant-admin.js",
+    "migrate:postgres": "node --env-file-if-exists=.env.local scripts/migrate-postgres.js"
   },
   "dependencies": {
+    "@neondatabase/serverless": "^1.2.2",
     "exceljs": "^4.4.0",
     "next": "^16.0.0",
+    "pg": "^8.23.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   }

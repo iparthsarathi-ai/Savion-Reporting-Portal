@@ -1,6 +1,6 @@
 const nextConfig = {
   poweredByHeader: false,
-  serverExternalPackages: ["exceljs"],
+  serverExternalPackages: ["exceljs", "pg", "@neondatabase/serverless"],
   async headers() {
     return [{
       source: "/:path*",
