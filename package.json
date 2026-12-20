@@ -1,0 +1,21 @@
+{
+  "name": "savion-reporting-portal",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "grant-admin": "node --env-file-if-exists=.env.local scripts/grant-admin.js"
+  },
+  "dependencies": {
+    "exceljs": "^4.4.0",
+    "next": "^16.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  }
+}
