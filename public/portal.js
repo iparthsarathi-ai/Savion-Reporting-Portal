@@ -3,12 +3,13 @@
 const app = document.querySelector("#app");
 const notice = document.querySelector("#notice");
 const logout = document.querySelector("#logout");
+const nav = document.querySelector("#nav");
 const evidence = new URLSearchParams(location.search);
 const currency = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" });
 const escape = value => String(value ?? "").replace(/[&<>"']/g, character =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
 const leaveCategories = ["Casual Leave", "Sick Leave", "Privileged Leave"];
-let session, selectedDay, selectedMonth, selectedEmployee, selectedTeamMember, adminSearch = "", adminFilter = "all", updateId = 0;
+let session, selectedDay, selectedMonth, selectedEmployee, selectedTeamMember, adminSearch = "", adminFilter = "all", adminPanel = "overview", noticeTimer, updateId = 0;
 const profileLabels = {
   headquarters: "Headquarters", joined: "Date of joining", probation_end: "Probation ends",
   HQ: "HQ full-day D.A. (₹)", "EX Station": "EX Station full-day D.A. (₹)",
@@ -19,13 +20,18 @@ async function api(path, data) {
   const response = await fetch(path, data === undefined ? {} : {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data)
   });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error || "The request failed.");
+  // The hosting platform can reject a request before it reaches Savion, with a plain-text body.
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(result.error || (response.status === 413 ?
+    "The attachments are too large to send together. Use smaller files." : "The request failed. Try again."));
   return result;
 }
 
-function message(text) {
+function message(text, failed = false) {
+  clearTimeout(noticeTimer);
   notice.textContent = text;
+  notice.classList.toggle("failed", failed);
+  if (text && !failed) noticeTimer = setTimeout(() => { notice.textContent = ""; }, 7000);
 }
 
 function input(name, label, options = "") {
@@ -79,11 +85,9 @@ function availableDays(start, end) {
 }
 
 function dayOffCard(day, name) {
-  return `<section class="card day-off stage">
-    <p>${dateLabel(day)}</p><h1>${escape(name)}</h1>
-    <h2>Take the day off</h2>
-    <p>Rest matters. Take time for yourself, spend it with family or the people you care about, and enjoy the break.</p>
-    <small>Reporting is closed for this date.</small></section>`;
+  return `<section class="day-off stage">
+    <p>${dateLabel(day)} · ${escape(name)}</p><h2>Reporting is closed for this date</h2>
+    <p>Enjoy the break. You can report again on the next working day.</p></section>`;
 }
 
 function reportSummary(report) {
@@ -108,30 +112,49 @@ function reportSummary(report) {
 }
 
 function history(rows, admin = false) {
-  return rows.map(row => {
+  return rows.slice().reverse().map(row => {
     const leave = row.leave_record;
     const report = row.claim;
-    return `<article class="entry"><h3>${escape(row.day)}</h3>
-      ${row.started ? `<p>In ${escape(row.started.slice(11, 16))} · ${row.ended ? "Out " + escape(row.ended.slice(11, 16)) : "Checkout pending"} IST${row.started.slice(0, 10) !== row.day ? " · Recorded later" : ""}</p>` : ""}
-      ${leave ? `<p>${escape(!admin && leave.type === "Leave During Probation" ? "Leave" : (leave.category || leave.type))} · ${escape(leave.duration)} day ·
-        ${row.day > session.today ? "Scheduled · " : ""}${escape(leave.reason)}</p>` : ""}
-      ${report ? `<p>${escape(report.category)} · ${escape(report.duration)} day · D.A. ${currency.format(report.da)} · Travel ${currency.format(report.travel)}</p>
-      <p>${report.summary ? escape(report.summary) + " · " : ""}${report.doctors} doctors · ${report.chemists} chemists</p>` : ""}
-      ${report?.pob_products ? `<p>POB · ${escape(report.pob_products.join(", ") || "None received")}</p>` : ""}
-      ${report?.travel_from && report?.travel_to ? `<p>Travel route · ${escape(report.travel_from)} → ${escape(report.travel_to)}</p>` : ""}
-      ${report?.town ? `<p>Town · ${escape(report.town)}${report.town_review ? " · " + escape(report.town_review) : ""}</p>` : ""}
-      ${row.correction ? `<p>Correction · ${escape(row.correction.status)} · ${escape(row.correction.reason)}</p>
-        ${admin && row.correction.status === "Pending" ? `<button class="quiet" data-correction="${escape(row.day)}">Mark correction reviewed</button>` : ""}` : ""}
-      ${admin && report?.town_review === "Pending" ? `<div class="actions">
-        <button class="quiet" data-town="Approved" data-day="${escape(row.day)}">Approve town</button>
-        <button class="quiet" data-town="Rejected" data-day="${escape(row.day)}">Reject town</button></div>` : ""}
-      ${report?.ticket_review ? `<p>Ticket ${escape(report.ticket_review)} · ${report.one_way} km one way</p>` : ""}
-      <div class="actions">${links(row.files)}</div>
-      ${admin && report?.ticket_review ? `<div class="actions">
-        <button class="quiet" data-review="Approved" data-day="${escape(row.day)}">Approve ticket</button>
-        <button class="quiet" data-review="Rejected" data-day="${escape(row.day)}">Reject ticket</button>
-      </div>` : ""}</article>`;
-  }).join("") || '<p class="muted">No records for this month.</p>';
+    const weekday = new Intl.DateTimeFormat("en-IN", { weekday: "short", timeZone: "UTC" }).format(new Date(row.day + "T00:00:00Z"));
+    const claimed = report ? report.da + report.travel + (report.other_amount || 0) + (report.arrears || 0) + (report.mobile || 0) : 0;
+    const title = leave ? (!admin && leave.type === "Leave During Probation" ? "Leave" : (leave.category || leave.type)) :
+      report ? report.category + (report.town ? " · " + report.town : "") : "Day started";
+    const line = (label, value) => value ? `<div><dt>${label}</dt><dd>${escape(value)}</dd></div>` : "";
+    return `<article class="entry record">
+      <div class="record-date"><strong>${Number(row.day.slice(8))}</strong><small>${weekday}</small></div>
+      <div class="record-body">
+        <div class="record-title"><h3>${escape(title)}</h3>${report ? `<strong>${currency.format(claimed)}</strong>` : ""}</div>
+        <div class="chips">
+          ${leave ? chip(leave.duration === "half" ? "Half day" : "Full day", "badge-leave") : ""}
+          ${leave && row.day > session.today ? chip("Scheduled", "badge-pending") : ""}
+          ${report?.duration === "half" ? chip("Half day") : ""}
+          ${row.started && !row.ended ? chip("Not submitted", "badge-pending") : ""}
+          ${row.started && row.started.slice(0, 10) !== row.day ? chip("Recorded later", "badge-neutral") : ""}
+          ${report?.ticket_review ? chip("Ticket " + report.ticket_review.toLowerCase(), reviewTone(report.ticket_review)) : ""}
+          ${report?.town_review ? chip("Town " + report.town_review.toLowerCase(), reviewTone(report.town_review)) : ""}
+          ${row.correction ? chip("Correction " + row.correction.status.toLowerCase(), reviewTone(row.correction.status)) : ""}
+        </div>
+        <dl>
+          ${line("Time", row.started ? !row.ended ? `Started ${row.started.slice(11, 16)} IST` :
+            row.ended.slice(0, 10) === row.day ? `${row.started.slice(11, 16)} to ${row.ended.slice(11, 16)} IST` :
+              `Started ${row.started.slice(11, 16)}, submitted ${dateLabel(row.ended.slice(0, 10))} at ${row.ended.slice(11, 16)} IST` : "")}
+          ${line("Reason", leave?.reason)}
+          ${report ? line("Visits", `${plural(report.doctors, "doctor")}, ${plural(report.chemists, "chemist")}`) + line("Doctors", report.summary) +
+            line("POB", report.pob_products ? report.pob_products.join(", ") || "None received" : "") +
+            line("Allowances", `D.A. ${currency.format(report.da)}, travel ${currency.format(report.travel)}`) +
+            line("Route", report.travel_from && report.travel_to ? `${report.travel_from} to ${report.travel_to}` : "") +
+            line("Ticket", report.ticket_review ? `${report.one_way} km one way` : "") : ""}
+          ${line("Correction", row.correction?.reason)}
+        </dl>
+        ${row.files.length ? `<div class="actions">${links(row.files)}</div>` : ""}
+        ${admin ? `<div class="actions">
+          ${row.correction?.status === "Pending" ? `<button class="quiet" data-correction="${escape(row.day)}">Mark correction reviewed</button>` : ""}
+          ${report?.town_review === "Pending" ? `<button data-town="Approved" data-day="${escape(row.day)}">Approve town</button>
+            <button class="quiet" data-town="Rejected" data-day="${escape(row.day)}">Reject town</button>` : ""}
+          ${report?.ticket_review ? `<button data-review="Approved" data-day="${escape(row.day)}">Approve ticket</button>
+            <button class="quiet" data-review="Rejected" data-day="${escape(row.day)}">Reject ticket</button>` : ""}</div>` : ""}
+      </div></article>`;
+  }).join("") || '<p class="empty">No records for this month.</p>';
 }
 
 function bindForm(form, work) {
@@ -143,7 +166,7 @@ function bindForm(form, work) {
     try {
       await work(new FormData(form), button);
     } catch (error) {
-      message(error.message);
+      message(error.message, true);
     } finally {
       if (button) button.disabled = false;
     }
@@ -151,15 +174,36 @@ function bindForm(form, work) {
 }
 
 async function signedOut() {
-  app.innerHTML = `<section class="card hero stage"><h1>Sign in to Savion</h1>
-    <form id="code-login" class="form-grid">
-      ${input("phone", "Mobile number", 'required type="tel" maxlength="20" autocomplete="tel"')}
-      <p id="phone-name" role="status"></p>
-      <div id="phone-code" class="form-grid" hidden>
-        ${input("dob", "Date of birth (DDMMYYYY)", 'required disabled type="password" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="current-password"')}
-        <div><button>Sign in</button></div>
-      </div>
-    </form></section>`;
+  navigation();
+  app.innerHTML = `<section class="sign-in stage">
+    <div class="sign-in-art">
+      <div><h1>Your field day, reported in minutes</h1>
+        <p>Attendance, doctor visits, expenses and leave for Savion Life Sciences.</p></div>
+      <svg viewBox="0 0 560 300" preserveAspectRatio="xMidYMax slice" aria-hidden="true">
+        <circle cx="440" cy="84" r="40" fill="#d9f2a4"/>
+        <path d="M0 176C90 112 170 120 262 168S450 110 560 138V300H0Z" fill="#1a8490"/>
+        <path d="M0 226C120 168 230 196 320 224S480 190 560 204V300H0Z" fill="#418226"/>
+        <path d="M0 264C140 226 300 284 560 246V300H0Z" fill="#6bb100"/>
+        <path d="M104 254C160 206 196 262 276 224S398 168 470 200" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-dasharray="1 14"/>
+        <g><path d="M236 222V166h80v56Z" fill="#fff"/><path d="M290 222V166h26v56Z" fill="#d3ecee"/><path d="M226 168l50-30 50 30Z" fill="#012b30"/>
+          <path d="M268 178h14v10h10v14h-10v10h-14v-10h-10v-14h10Z" fill="#03737e"/></g>
+        <g fill="#1bb8e5"><path d="M104 250c-20-26-26-34-26-46a26 26 0 0 1 52 0c0 12-6 20-26 46Z"/><circle cx="104" cy="204" r="10" fill="#fff"/></g>
+        <g fill="#d9f2a4"><path d="M470 198c-16-20-21-27-21-37a21 21 0 0 1 42 0c0 10-5 17-21 37Z"/><circle cx="470" cy="161" r="8" fill="#023f46"/></g>
+      </svg>
+    </div>
+    <div class="sign-in-form">
+      <img class="logo" src="/savion-logo.png" alt="Savion Lifesciences" width="398" height="398">
+      <h2>Sign in</h2>
+      <p class="muted">Use the mobile number registered with Savion.</p>
+      ${session?.holiday ? `<p class="note">Reporting is closed today (${escape(session.holiday)}). You can still sign in to view your records.</p>` : ""}
+      <form id="code-login" class="form-grid">
+        ${input("phone", "Mobile number", 'required type="tel" maxlength="20" autocomplete="tel" placeholder="10-digit number"')}
+        <p id="phone-name" role="status"></p>
+        <div id="phone-code" class="form-grid" hidden>
+          ${input("dob", "Date of birth (DDMMYYYY)", 'required disabled type="password" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="current-password"')}
+          <button>Sign in</button>
+        </div>
+      </form></div></section>`;
   const form = document.querySelector("#code-login");
   const phone = form.elements.phone;
   const dob = form.elements.dob;
@@ -175,12 +219,14 @@ async function signedOut() {
     dob.value = "";
     toggle(codeFields, false);
     if (!/^[0-9]{10}$/.test(number)) return;
+    name.textContent = "Checking…";
     timer = setTimeout(async () => {
       try {
         const result = await api("/auth/phone-lookup", { phone: number });
         if (request !== lookup) return;
         name.textContent = result.name || "This mobile number is unavailable for sign-in.";
         toggle(codeFields, Boolean(result.name));
+        if (result.name) dob.focus();
       } catch (error) {
         if (request === lookup) name.textContent = error.message;
       }
@@ -197,6 +243,8 @@ function profileDifferences(differences) {
   return Object.entries(differences).map(([key, value]) =>
     `<li>${escape(profileLabels[key])} · Entered ${escape(value.submitted)} · On file ${escape(value.official)}</li>`).join("");
 }
+
+notice.onclick = () => message("");
 
 function confirmProfile(step = 0, draft = {}) {
   const employee = session.employee;
@@ -270,45 +318,36 @@ function confirmProfile(step = 0, draft = {}) {
     session.onboarding = await api("/api/onboarding", { ...values, ...(photo.size ? { photo: await attachment(photo) } : {}) });
     session.photo = session.onboarding.photo || session.photo;
     const differences = profileDifferences(session.onboarding.differences);
-    app.innerHTML = `<section class="card hero stage"><h1>Profile setup is complete</h1>
+    app.innerHTML = `<section class="card stage"><h1>Profile setup is complete</h1>
       <p>You’re ready to use Savion’s daily reporting portal.</p>
       ${differences ? `<h2>Details sent for admin review</h2><ul>${differences}</ul>` : ""}
-      <button id="go-home">Go to home screen</button></section>`;
-    document.querySelector("#go-home").onclick = welcome;
+      <button id="go-home">Open dashboard</button></section>`;
+    document.querySelector("#go-home").onclick = async () => {
+      try { await dashboard(); } catch (error) { message(error.message, true); }
+    };
   });
 }
 
-function welcome() {
-  const employee = session.role === "employee" ? session.employee : null;
-  app.innerHTML = `<section class="card welcome-card stage">
-    <button id="enter-reporting" class="welcome-button">
-      ${employee && session.photo ? '<img class="avatar" src="/api/profile-photo" alt="">' : ""}
-      ${employee ? `<span class="welcome-greeting">Hi ${escape(employee.name)}</span>` : ""}
-      <span class="welcome-title">Welcome to the Savion Reporting Portal</span>
-      <span class="welcome-action">${employee ? "Open dashboard" : "Get started"} →</span>
-    </button></section>`;
-  document.querySelector("#enter-reporting").onclick = async () => {
-    try { await (employee ? dashboard() : signedOut()); } catch (error) { message(error.message); }
-  };
-}
-
-function workSummarySection(rows) {
+function workSummarySection(rows, calendar = "") {
   const work = { HQ: 0, "EX Station": 0, Outstation: 0 };
-  for (const row of rows) {
-    if (row.claim && Object.hasOwn(work, row.claim.category)) {
-      work[row.claim.category] += row.claim.duration === "half" ? .5 : 1;
-    }
+  let doctors = 0, chemists = 0;
+  for (const { claim } of rows) {
+    if (!claim) continue;
+    if (Object.hasOwn(work, claim.category)) work[claim.category] += claim.duration === "half" ? .5 : 1;
+    doctors += claim.doctors || 0;
+    chemists += claim.chemists || 0;
   }
   const worked = Object.values(work).reduce((sum, days) => sum + days, 0);
-  const card = (label, value, detail = "", color = "") => `<article class="stat ${color}">
-    <h3>${label}</h3><p class="metric">${value}</p>${detail ? `<small>${detail}</small>` : ""}</article>`;
-  return `<section class="card" aria-labelledby="work-heading"><h2 id="work-heading">Work</h2>
-    <div class="work-total"><p class="metric">${worked}</p><div><strong>Days worked</strong><br><small>Completed reports</small></div></div>
-    <div class="work-breakdown">
-      ${card("Headquarters", work.HQ, "Days", "stat-hq")}
-      ${card("EX Station", work["EX Station"], "Days", "stat-ex")}
-      ${card("Outstation", work.Outstation, "Days", "stat-out")}
-    </div></section>`;
+  const groups = [["Headquarters", work.HQ, "hq"], ["EX Station", work["EX Station"], "ex"], ["Outstation", work.Outstation, "out"]];
+  return `<section class="card work" aria-labelledby="work-heading">
+    <div><h2 id="work-heading">Days worked</h2>
+      <p class="figure">${worked}</p>
+      <div class="split" aria-hidden="true">${groups.filter(([, days]) => days).map(([, days, tone]) =>
+        `<span class="${tone}" style="flex:${days}"></span>`).join("")}</div>
+      <dl class="lines">${groups.map(([label, days, tone]) =>
+        `<div><dt><i class="${tone}"></i>${label}</dt><dd>${days}</dd></div>`).join("")}
+        <div><dt>Doctors visited</dt><dd>${doctors}</dd></div><div><dt>Chemists visited</dt><dd>${chemists}</dd></div></dl></div>
+    ${calendar}</section>`;
 }
 
 async function teamView() {
@@ -321,11 +360,9 @@ async function teamView() {
   const params = query(selectedMonth, member.id);
   const [rows, leave] = await Promise.all([api("/api/month?" + params), api("/api/leave-summary?" + params)]);
   if (request !== updateId) return;
-  app.innerHTML = `<section class="card hero stage">
-      <button type="button" class="quiet" id="team-back">← Dashboard</button>
-      <h1>Team reporting</h1>
-      <p>View attendance, field reports, and leave records for your reporting team.</p>
-    </section>
+  navigation("team");
+  app.innerHTML = `<header class="page-head stage"><div><h1>Team reporting</h1>
+      <p class="muted">Attendance, field reports and leave for the people who report to you.</p></div></header>
     <section class="card"><div class="grid">
       <label>Team member<select id="team-member">${team.map(emp =>
         `<option value="${escape(emp.id)}"${emp.id === member.id ? " selected" : ""}>${escape(emp.name)} · ${escape(emp.designation)} (${escape(emp.id)})${emp.status === "Blocked" ? " · Blocked" : ""}</option>`
@@ -334,101 +371,92 @@ async function teamView() {
     </div>
     <p class="muted team-meta">${escape(member.designation)} · ${escape(member.headquarters)}${member.manager_name ? ` · Reports to ${escape(member.manager_name)}` : ""} · Access: ${escape(member.status)}</p>
     </section>
-    ${workSummarySection(rows)}
-    <section class="card"><h2>Leave · ${escape(leave.year)}</h2>
-      <p>Total availed ${leave.total} days · Loss-of-pay (${escape(leave.month)}): ${leave.loss_of_pay ?? "Pending"}</p>
+    ${workSummarySection(rows, monthCalendar(rows, selectedMonth))}
+    <section class="card"><h2>Leave</h2>
+      <dl class="lines"><div><dt>Leave taken in ${escape(leave.year)}</dt><dd>${days(leave.total)}</dd></div>
+      <div><dt>Regular leave this month</dt><dd>${days(leaveTotals(rows, "Regular Leave"))}</dd></div>
+      <div><dt>Loss-of-pay days this month</dt><dd>${leave.loss_of_pay ?? "Pending"}</dd></div></dl>
     </section>
-    <section class="card"><h2>Monthly records</h2>
-      <p>Regular leave used ${leaveTotals(rows, "Regular Leave")} days</p>
-      ${history(rows, false)}
-    </section>`;
-  document.querySelector("#team-back").onclick = async () => {
-    try { await dashboard(); } catch (error) { message(error.message); }
-  };
+    <section class="card"><h2>Monthly records</h2>${history(rows, false)}</section>`;
   document.querySelector("#team-member").onchange = async event => {
     selectedTeamMember = event.target.value;
-    try { message(""); await teamView(); } catch (error) { message(error.message); }
+    try { message(""); await teamView(); } catch (error) { message(error.message, true); }
   };
   document.querySelector("#team-month").onchange = async event => {
     if (!event.target.value) return;
     selectedMonth = event.target.value;
-    try { message(""); await teamView(); } catch (error) { message(error.message); }
+    try { message(""); await teamView(); } catch (error) { message(error.message, true); }
   };
 }
 
 async function dashboard() {
+  const request = ++updateId;
   session = await api("/api/session");
+  if (!session.employee) return boot();
   const today = session.today;
-  const holiday = session.holiday;
+  const month = today.slice(0, 7);
   const earliest = session.employee.joined > session.first_work_day ? session.employee.joined : session.first_work_day;
-  const reportDay = availableDays(earliest, today).at(-1);
+  const reportDays = availableDays(earliest, today);
   const leaveDay = availableDays(today, session.last_leave_day)[0];
-  const period = query(today.slice(0, 7));
+  const period = query(month);
   const [rows, leave] = await Promise.all([api("/api/month?" + period), api("/api/leave-summary?" + period)]);
+  if (request !== updateId) return;
+  navigation("home");
+  const records = new Map(rows.map(row => [row.day, row]));
+  const unfinished = reportDays.filter(day => day.startsWith(month) && !records.get(day)?.claim && !records.get(day)?.leave_record);
+  const reportDay = unfinished.at(-1) || reportDays.at(-1);
+  const current = records.get(today) || {};
+  const status = session.holiday ? `It’s ${escape(session.holiday)}, so reporting is closed today.` :
+    current.leave_record ? "You’re on leave today." : current.claim ? "Today’s report is submitted." :
+      current.started ? `You started at ${escape(current.started.slice(11, 16))}. Submit your report when you finish.` : "You haven’t started today’s report.";
+  const action = !unfinished.length ? "View latest report" : reportDay !== today ? `Report for ${dateLabel(reportDay).replace(/ \d{4}$/, "")}` :
+    current.started ? "Finish today’s report" : "Start today’s report";
   const review = session.profile_review;
   const differences = Object.fromEntries(Object.entries(session.onboarding?.differences || {})
     .filter(([key]) => key !== "probation_end"));
-  const card = (label, value, detail = "", color = "") => `<article class="stat ${color}">
-    <h3>${label}</h3><p class="metric">${value}</p>${detail ? `<small>${detail}</small>` : ""}</article>`;
-  const month = new Intl.DateTimeFormat("en-IN", { month: "long", year: "numeric", timeZone: "UTC" })
+  const monthName = new Intl.DateTimeFormat("en-IN", { month: "long", year: "numeric", timeZone: "UTC" })
     .format(new Date(today + "T00:00:00Z"));
-  const name = session.employee.name;
-  const firstName = name.replace(/^(mr|mrs|ms|dr)\.?\s+/i, "").trim().split(/\s+/)[0];
-  app.innerHTML = `<section class="card hero stage"><h1>Savion Reporting Portal - ${escape(name)}</h1>
-    <p>Hi ${escape(firstName)}, here is a summary of your work with Savion Life Sciences Private Limited during ${month}.</p>
-    ${session.manager_name ? `<p class="muted">Reports to ${escape(session.manager_name)}</p>` : ""}
-    ${holiday ? `<p class="muted">Reporting is closed today · ${escape(holiday)}</p>` : ""}
-    <div class="actions">${reportDay ? '<button id="report-today">Report</button>' : ""}
-    ${leaveDay ? '<button id="record-leave-today" class="quiet">Apply for leave</button>' : ""}
-    ${session.team?.length ? `<button id="open-team" class="quiet">View team (${session.team.length})</button>` : ""}</div></section>
+  const firstName = session.employee.name.replace(/^(mr|mrs|ms|dr)\.?\s+/i, "").trim().split(/\s+/)[0];
+  app.innerHTML = `<section class="hero stage">
+      ${session.photo ? '<img class="avatar" src="/api/profile-photo" alt="">' : ""}
+      <div class="hero-text"><p>${dateLabel(today)}</p><h1>Hi ${escape(firstName)}</h1><p class="hero-status">${status}</p>
+      <div class="actions">${reportDay ? `<button id="report-today">${action}</button>` : ""}
+      ${leaveDay ? '<button id="record-leave-today" class="quiet">Apply for leave</button>' : ""}</div></div></section>
     ${session.alternate_approved ? '<p class="card">Alternate email approved.</p>' : ""}
+    <h2 class="section-title">${monthName}</h2>
+    ${workSummarySection(rows, monthCalendar(rows, month, { joined: session.employee.joined, open: reportDays }))}
     ${Object.keys(differences).length ? `<section class="card">
-      <h2>Profile review · ${escape(review?.status || "Pending")}</h2>
+      <div class="record-title"><h2>Profile review</h2>${chip(review?.status || "Pending", reviewTone(review?.status))}</div>
       ${review?.note ? `<p>${escape(review.note)}</p>` : ""}
       <ul>${profileDifferences(differences)}</ul>
       ${review?.status === "Approved" ? "<small>Official values remain in effect until Savion updates your employee record.</small>" : ""}</section>` : ""}
-    ${workSummarySection(rows)}
-    <section class="card" aria-labelledby="leave-heading"><h2 id="leave-heading">Leave</h2>
-      <div class="leave-stack">
-        <details class="stat annual-leave"><summary>
-          <span><strong>Leave availed</strong><small>Calendar year ${leave.year}</small></span>
-          <span class="metric">${leave.total} <small>days</small></span>
-        </summary><dl>
-          ${leaveCategories.map(key => `<div><dt>${key}</dt><dd>${leave.categories[key].used} days</dd></div>`).join("")}
-          ${leave.probation ? `<div><dt>Other recorded leave</dt><dd>${leave.probation} days</dd></div>` : ""}
-          ${leave.uncategorized ? `<div><dt>Earlier leave without a category</dt><dd>${leave.uncategorized} days</dd></div>` : ""}
-        </dl></details>
-        <details class="stat"><summary>Leave history · ${leave.year}</summary>
-          ${leave.history.length ? leave.history.map(entry => `<article class="entry"><strong>${dateLabel(entry.day)}</strong>
-            <p>${escape(entry.category === "Leave During Probation" ? "Leave" : entry.category)} · ${entry.duration === "half" ? "Half day" : "Full day"} · ${escape(entry.status)}</p></article>`).join("")
-            : '<p class="muted">No recorded leave this year.</p>'}</details>
-        <section class="leave-balances"><h3>Leave balance · ${leave.year}</h3><div class="leave-balance-grid">
-          ${leaveCategories.map((key, index) => {
-            const { allowance, remaining } = leave.categories[key];
-            return `<article class="stat ${["stat-hq", "stat-ex", "stat-out"][index]}"><h4>${key}</h4>
-              ${allowance === null ? '<p class="metric balance-pending">Pending</p><small>Allowance to be entered</small>' :
-                `<p class="metric">${remaining} <small>out of ${allowance} remaining</small></p>
-                ${allowance > 0 ? `<progress aria-label="${key} remaining" value="${remaining}" max="${allowance}"></progress>` : ""}`}
-              </article>`;
-          }).join("")}</div></section>
-        ${card("Loss-of-pay days · " + month, leave.loss_of_pay ?? "Pending",
-          leave.loss_of_pay === null ? "Awaiting payroll confirmation" : leave.loss_of_pay === 0 ? "No payroll deduction recorded" :
-            `Payroll deduction equivalent to ${leave.loss_of_pay} ${leave.loss_of_pay === 1 ? "day" : "days"}`)}
-        ${leave.payroll_confirmed_at ? `<small>Payroll last confirmed ${dateLabel(leave.payroll_confirmed_at.slice(0, 10))}</small>` : ""}
-      </div></section>`;
-  document.querySelector("#report-today")?.addEventListener("click", async () => {
-    selectedDay = reportDay;
-    try { await employeeView(); } catch (error) { message(error.message); }
-  });
-  document.querySelector("#record-leave-today")?.addEventListener("click", async () => {
-    selectedDay = leaveDay;
-    try {
-      await employeeView("leave");
-    } catch (error) { message(error.message); }
-  });
-  document.querySelector("#open-team")?.addEventListener("click", async () => {
-    try { await teamView(); } catch (error) { message(error.message); }
-  });
+    <h2 class="section-title" id="leave-heading">Leave in ${leave.year}</h2>
+    <section class="balances" aria-labelledby="leave-heading">
+      ${leaveCategories.map(key => {
+        const { used, allowance, remaining } = leave.categories[key];
+        return `<article class="card"><h3>${key}</h3>
+          ${allowance === null ? `<p class="figure pending">Pending</p><small>${days(used)} used. Savion has yet to set your allowance.</small>` :
+            `<p class="figure">${remaining}<small> of ${allowance} days left</small></p>
+            ${allowance > 0 ? `<progress aria-label="${key} remaining" value="${remaining}" max="${allowance}"></progress>` : ""}`}</article>`;
+      }).join("")}</section>
+    <section class="card"><dl class="lines">
+        <div><dt>Leave taken this year</dt><dd>${days(leave.total)}</dd></div>
+        ${leave.probation ? `<div><dt>Other recorded leave</dt><dd>${days(leave.probation)}</dd></div>` : ""}
+        ${leave.uncategorized ? `<div><dt>Earlier leave without a category</dt><dd>${days(leave.uncategorized)}</dd></div>` : ""}
+        <div><dt>Loss-of-pay days, ${monthName}</dt><dd>${leave.loss_of_pay ?? "Awaiting payroll"}</dd></div>
+        ${leave.payroll_confirmed_at ? `<div><dt>Payroll last confirmed</dt><dd>${dateLabel(leave.payroll_confirmed_at.slice(0, 10))}</dd></div>` : ""}
+        ${session.manager_name ? `<div><dt>You report to</dt><dd>${escape(session.manager_name)}</dd></div>` : ""}</dl>
+      <details><summary>Leave history</summary>
+        ${leave.history.length ? `<dl class="lines">${leave.history.map(entry => `<div><dt>${dateLabel(entry.day)}</dt>
+          <dd>${escape(entry.category === "Leave During Probation" ? "Leave" : entry.category)}${entry.duration === "half" ? ", half day" : ""}${entry.status === "Scheduled" ? ", scheduled" : ""}</dd></div>`).join("")}</dl>`
+          : '<p class="empty">No recorded leave this year.</p>'}</details></section>`;
+  const open = async (day, path) => {
+    selectedDay = day;
+    try { await employeeView(path); scrollTo(0, 0); } catch (error) { message(error.message, true); }
+  };
+  document.querySelector("#report-today")?.addEventListener("click", () => open(reportDay));
+  document.querySelector("#record-leave-today")?.addEventListener("click", () => open(leaveDay, "leave"));
+  app.querySelectorAll("[data-day-open]").forEach(button => { button.onclick = () => open(button.dataset.dayOpen); });
 }
 
 async function attachment(file) {
@@ -443,10 +471,11 @@ async function attachment(file) {
 }
 
 function checkout(employee, day) {
-  const actions = `<div class="actions">
-    <button type="submit" data-intent="preview">Save working</button>
-    <button type="submit" class="quiet" data-intent="save" formnovalidate>Save draft</button>
-  </div><small id="draft-status" role="status"></small>`;
+  const actions = `<div class="submit-bar">
+    <p>${employee.rates.HQ === null ? "" : '<small>Total claim</small><output id="claim-total" aria-label="Total claim"></output>'}
+      <small id="draft-status" role="status"></small></p>
+    <div class="actions"><button type="submit" class="quiet" data-intent="save" formnovalidate>Save draft</button>
+      <button type="submit" data-intent="preview">Review</button></div></div>`;
   const doctorFields = `<fieldset class="form-grid"><legend>Doctors visited</legend>
     ${input("doctor-name", "Doctor name", 'maxlength="120" autocomplete="off"')}
     <div class="actions">
@@ -461,9 +490,10 @@ function checkout(employee, day) {
     <div><button type="button" id="add-doctor">Add doctor</button></div>
     <p id="doctor-entry-status" class="muted" role="status"></p>
     <ul id="visited-doctors" class="picker-list" aria-label="Selected doctors"></ul>
-    </fieldset><div class="grid">
+    <div class="grid">
       ${input("doctors", "Doctor count", 'type="number" min="0" step="1" required')}
       ${input("chemists", "Chemist count", 'type="number" min="0" step="1" required')}</div>
+    </fieldset>
     <fieldset class="form-grid"><legend>POB</legend>
       ${select("pob", "Did you receive any products today?",
         '<option value="">Choose Yes or No</option><option value="yes">Yes</option><option value="no">No</option>')}
@@ -481,8 +511,9 @@ function checkout(employee, day) {
   tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
   const finalDay = tomorrow.toISOString().slice(0, 7) !== day.slice(0, 7);
   return `<form id="checkout" class="form-grid">
+    <fieldset class="form-grid"><legend>Where you worked</legend>
     <div class="grid">${select("category", "Work category", '<option value="">Choose a category</option>' + categories)}
-      <div><strong>Full-day D.A.</strong><p class="metric"><output id="da" aria-label="Full-day D.A. amount"></output></p></div>
+      <div class="amount"><span>Full-day D.A.</span><p class="metric"><output id="da" aria-label="Full-day D.A. amount"></output></p></div>
     </div>
     <div id="hq-location" hidden><strong>Work location</strong><p>${escape(employee.headquarters)}</p></div>
     <div id="location-picker" class="form-grid" hidden>
@@ -492,7 +523,7 @@ function checkout(employee, day) {
       <ul class="picker-list" id="location-results" aria-label="Matching locations" hidden></ul>
       <div><button type="button" class="quiet" id="manual-location">Add a location manually</button></div>
       <div id="missing-town" hidden>${input("missing_town", "Location to send for review", 'maxlength="100" required disabled')}</div>
-    </div>
+    </div></fieldset>
     ${doctorFields}
     <fieldset class="form-grid"><legend>Travel</legend>
       ${select("mode", "Travel mode (optional)", '<option value="None">No travel claim</option>' +
@@ -509,15 +540,15 @@ function checkout(employee, day) {
         ${number("one_way", "One-way journey distance (km)", "required")}
         <small>Ticket fare is available above 200 km one way and requires admin review.</small>
         ${number("fare", "Ticket fare (₹)", "required")}
-        ${input("ticket", "Attach Ticket", 'type="file" accept=".pdf,.jpg,.jpeg,.png"')}
+        ${input("ticket", "Attach ticket", 'type="file" accept=".pdf,.jpg,.jpeg,.png"')}
         <p id="saved-ticket" class="muted" hidden></p>
       </div>
       <div id="other-mode"><label>Travel description<textarea name="travel_description" maxlength="4000" required></textarea></label></div>
-      <p class="metric"><output id="travel" aria-label="Travel allowance"></output></p>
+      <div class="amount"><span>Travel allowance</span><p class="metric"><output id="travel" aria-label="Travel allowance"></output></p></div>
     </fieldset>
     ${finalDay ? `<fieldset class="grid"><legend>Month-end adjustments</legend>
       ${number("arrears", "Salary arrears (₹), optional")}${number("mobile", "Mobile recharge (₹), optional")}</fieldset>` : ""}
-    <fieldset class="form-grid"><legend>Other Expenses</legend>
+    <fieldset class="form-grid"><legend>Other expenses</legend>
       ${select("other", "Do you have any other expenses to be charged to the company?",
         '<option value="">Choose Yes or No</option><option value="no">No</option><option value="yes">Yes</option>')}
       <div id="extras" class="form-grid">${number("other_amount", "Amount (₹)", "required")}
@@ -732,8 +763,12 @@ function wireCheckout(employee, day, draft) {
       category === "Outstation" ? "Actual distance travelled on this date (km)" : "Actual distance (km)";
     document.querySelector("#da").value = category ? currency.format(employee.rates[category]) : "—";
     const rate = mode === "Bike" ? employee.bike : mode === "Car" ? Number(fields.car_rate.value) : bus && !fare ? 2.5 : 0;
-    document.querySelector("#travel").value = mode === "Other" ? "Manual review · no automatic reimbursement" :
-      currency.format(fare ? Number(fields.fare.value) : Number(fields.km.value) * rate);
+    const travel = fare ? Number(fields.fare.value) : Number(fields.km.value) * rate;
+    document.querySelector("#travel").value = mode === "Other" ? "Manual review, no automatic reimbursement" : currency.format(travel);
+    const extras = (fields.other.value === "yes" ? Number(fields.other_amount.value) : 0) +
+      Number(fields.arrears?.value || 0) + Number(fields.mobile?.value || 0);
+    document.querySelector("#claim-total").value = category ?
+      currency.format(employee.rates[category] + (["None", "Other"].includes(mode) ? 0 : travel) + extras) : "—";
   }
   const refreshPob = () => toggle(form.querySelector("#pob-products"), fields.pob.value === "yes");
   fields.pob.addEventListener("change", refreshPob);
@@ -761,14 +796,14 @@ function wireCheckout(employee, day, draft) {
     const preview = await api("/api/report-draft", { ...payload, day, action: "preview" });
     const dialog = document.createElement("dialog");
     dialog.setAttribute("aria-labelledby", "preview-title");
-    dialog.innerHTML = `<h2 id="preview-title">Review checkout</h2><p>${dateLabel(day)}</p>
+    dialog.innerHTML = `<h2 id="preview-title">Check your report</h2><p>${dateLabel(day)}</p>
       ${reportSummary(preview.report)}
       <h3>Attachments</h3>
       ${preview.attachments.length ? `<ul>${preview.attachments.map(file =>
         `<li>${file.kind === "ticket" ? "Ticket" : "Bill"} · ${escape(file.name)}</li>`).join("")}</ul>` : '<p>No attachments</p>'}
       <p id="checkout-error" role="alert"></p>
       <div class="actions"><button type="button" id="edit-checkout" class="quiet">Back to edit</button>
-      <button type="button" id="submit-checkout">Confirm and save working</button></div>`;
+      <button type="button" id="submit-checkout">Submit report</button></div>`;
     document.body.append(dialog);
     dialog.addEventListener("close", () => dialog.remove(), { once: true });
     dialog.querySelector("#edit-checkout").onclick = () => dialog.close();
@@ -779,10 +814,11 @@ function wireCheckout(employee, day, draft) {
         await api("/api/day", { ...payload, day, action: "checkout" });
         dialog.close();
         await employeeView();
-        message("Checkout submitted. Your receipt is below.");
+        scrollTo(0, 0);
+        message("Report submitted.");
       } catch (error) {
         if (dialog.open) dialog.querySelector("#checkout-error").textContent = error.message;
-        else message(error.message);
+        else message(error.message, true);
       } finally { submit.disabled = false; }
     };
     dialog.showModal();
@@ -791,7 +827,7 @@ function wireCheckout(employee, day, draft) {
 
 function submittedReceipt(row) {
   const correction = row.correction;
-  return `<section class="stat receipt"><h3>Report submitted</h3>
+  return `<section class="receipt"><h3>Report submitted</h3>
     <p>${dateLabel(row.ended.slice(0, 10))} at ${escape(row.ended.slice(11, 16))} IST</p>
     ${reportSummary(row.claim)}
     ${row.claim.town_review ? `<p>Town review · ${escape(row.claim.town_review)}</p>` : ""}
@@ -825,44 +861,38 @@ async function employeeView(path = "") {
   const canChoose = !holiday && !row.started && !row.leave_record && !row.claim;
   const canWork = !isLeave && canChoose && !future;
   const canApply = isLeave && canChoose;
-  app.innerHTML = `<section class="card hero"><button type="button" class="quiet" id="back-dashboard">← Dashboard</button>
-    <h1>${escape(employee.name)}</h1>
-    <p>${escape(employee.designation)} · ${escape(employee.headquarters)} · ${escape(employee.id)}</p>
-    <p class="muted">${escape(employee.email)}</p>
-    <small>Joined ${escape(employee.joined)}</small></section>
-    <section class="card"><h2>${isLeave ? "Apply for leave" : "Daily report"}</h2>
+  navigation(isLeave ? "leave" : "report");
+  app.innerHTML = `<header class="page-head"><div><h1>${isLeave ? "Apply for leave" : "Daily report"}</h1>
+    <p class="muted">${escape(employee.name)} · ${escape(employee.designation)} · ${escape(employee.headquarters)}</p></div></header>
+    <section class="card report-card">
     <label>${isLeave ? "Leave date" : "Reporting date"}<select id="day" required>
       ${dates.map(value => `<option value="${value}"${value === day ? " selected" : ""}>${escape(dateLabel(value))}</option>`).join("")}
     </select></label>
-    ${row.started ? `<p>Started at ${escape(row.started.slice(11, 16))} IST${row.ended ? " · Checkout complete" : ""}</p>` : ""}
+    ${row.started && !row.ended ? `<p class="note">Started at ${escape(row.started.slice(11, 16))} IST. Fill in the report below when your day is done.</p>` : ""}
     ${row.leave_record ? `<p>${escape(row.leave_record.type === "Leave During Probation" ? "Leave" :
       (row.leave_record.category || row.leave_record.type))} · ${escape(row.leave_record.duration)} day</p>` : ""}
     ${holiday ? dayOffCard(day, holiday) : ""}
-    ${canWork ? '<form id="start"><button>Report working</button></form>' : ""}
+    ${canWork ? '<form id="start"><p class="muted">Start the day first, then fill in your visits and expenses.</p><button>Start day</button></form>' : ""}
     ${!isLeave && !future && !holiday && row.started && !row.ended && !row.leave_record ? checkout(employee, day) : ""}
     ${row.claim && row.ended ? submittedReceipt(row) : ""}
-    ${canApply ? `<section class="stat leave-record"><h3>Leave record</h3>
+    ${canApply ? `<section class="leave-record">
       ${probation ? "<p>Leave is unavailable for this date.</p>" :
         `<form id="leave" class="form-grid">
           ${select("leave_category", "Leave category", '<option value="">Choose a category</option>' +
             leaveCategories.map(key => `<option>${key}</option>`).join(""))}
           <label>Reason<textarea name="reason" maxlength="4000" required></textarea></label>
           <div><button>Save leave</button></div></form>`}</section>` : ""}
-    </section><section class="card"><h2>Month history · ${escape(selectedDay.slice(0, 7))}</h2>
-      <p>Regular leave used ${leaveTotals(rows, "Regular Leave")} days</p>
+    </section><section class="card"><h2>This month’s records</h2>
       ${history(rows)}</section>`;
-  document.querySelector("#back-dashboard").onclick = async () => {
-    try { await dashboard(); } catch (error) { message(error.message); }
-  };
   document.querySelector("#day").onchange = async event => {
     if (!event.target.checkValidity()) {
       event.target.reportValidity();
       return;
     }
     selectedDay = event.target.value;
-    try { message(""); await employeeView(path); } catch (error) { message(error.message); }
+    try { message(""); await employeeView(path); } catch (error) { message(error.message, true); }
   };
-  for (const [id, action, success] of [["start", "start", "Start check-in saved."], ["leave", "leave", future ? "Leave scheduled." : "Leave saved."]]) {
+  for (const [id, action, success] of [["start", "start", "Day started."], ["leave", "leave", future ? "Leave scheduled." : "Leave saved."]]) {
     const form = document.querySelector("#" + id);
     if (form) bindForm(form, async data => {
       await api("/api/day", { ...Object.fromEntries(data), day, action });
@@ -933,33 +963,34 @@ async function adminView() {
     .format(new Date(selectedMonth + "-01T00:00:00Z"));
   const { summary, pending, groups } = overview;
   const hasPending = summary.pending_count > 0;
-  app.innerHTML = `<section class="card hero stage">
-      <h1>Welcome, ${escape(adminFirst)}</h1>
-      <p>Savion Admin Console · ${escape(monthLabel)} · ${escape(session.admin?.email || "")}</p>
+  app.innerHTML = `<header class="page-head"><div><h1>Welcome, ${escape(adminFirst)}</h1>
+      <p class="muted">Admin console · ${escape(monthLabel)}</p></div>
+      ${input("month", "Reporting month", `id="month" type="month" value="${escape(selectedMonth)}"`)}</header>
+    <section data-panel="overview">
       <div class="kpi-grid">
-        <article class="stat stat-hq"><h3>Active staff</h3><p class="metric">${summary.active} <small>/ ${summary.total}</small></p><small>${summary.inactive} inactive · ${summary.blocked} blocked</small></article>
-        <article class="stat stat-ex"><h3>Worked days</h3><p class="metric">${summary.worked_days}</p><small>${summary.open_checkins} open check-in${summary.open_checkins === 1 ? "" : "s"}</small></article>
-        <article class="stat stat-out"><h3>Pending reviews</h3><p class="metric">${summary.pending_count}</p><small>${hasPending ? "Needs admin action" : "All caught up"}</small></article>
+        <article class=""><h3>Active staff</h3><p class="figure">${summary.active} <small>/ ${summary.total}</small></p><small>${summary.inactive} inactive · ${summary.blocked} blocked</small></article>
+        <article class=""><h3>Worked days</h3><p class="figure">${summary.worked_days}</p><small>${summary.open_checkins} open check-in${summary.open_checkins === 1 ? "" : "s"}</small></article>
+        <article class="kpi-main"><h3>Pending reviews</h3><p class="figure">${summary.pending_count}</p><small>${hasPending ? "Needs admin action" : "All caught up"}</small></article>
       </div>
     </section>
-    <section class="card"><h2>Pending approvals</h2>
-      ${!hasPending ? '<p class="muted">No pending tickets, missing towns, correction requests, alternate emails, or profile reviews.</p>' : `
-        ${pending.tickets.map(item => `<article class="entry"><h3>${escape(item.name)} · Ticket fare (${escape(item.day)})</h3>
-          <p>${currency.format(item.fare || 0)} · ${escape(item.one_way)} km one way</p>
+    <section class="card" data-panel="overview"><h2>Pending approvals</h2>
+      ${!hasPending ? '<p class="empty">All caught up. New tickets, towns, corrections and profile changes will appear here.</p>' : `
+        ${pending.tickets.map(item => `<article class="entry"><h3>${escape(item.name)} · Ticket fare</h3>
+          <p>${dateLabel(item.day)} · ${currency.format(item.fare || 0)} · ${escape(item.one_way)} km one way</p>
           <div class="actions">
             <button data-review="Approved" data-emp="${escape(item.employee)}" data-day="${escape(item.day)}">Approve ticket</button>
             <button class="quiet" data-review="Rejected" data-emp="${escape(item.employee)}" data-day="${escape(item.day)}">Reject ticket</button>
             <button type="button" class="quiet" data-open-emp="${escape(item.employee)}">Inspect</button>
           </div></article>`).join("")}
-        ${pending.towns.map(item => `<article class="entry"><h3>${escape(item.name)} · Unlisted town (${escape(item.day)})</h3>
-          <p>${escape(item.category)} · ${escape(item.town)}</p>
+        ${pending.towns.map(item => `<article class="entry"><h3>${escape(item.name)} · Unlisted town</h3>
+          <p>${dateLabel(item.day)} · ${escape(item.category)} · ${escape(item.town)}</p>
           <div class="actions">
             <button data-town="Approved" data-emp="${escape(item.employee)}" data-day="${escape(item.day)}">Approve town</button>
             <button class="quiet" data-town="Rejected" data-emp="${escape(item.employee)}" data-day="${escape(item.day)}">Reject town</button>
             <button type="button" class="quiet" data-open-emp="${escape(item.employee)}">Inspect</button>
           </div></article>`).join("")}
-        ${pending.corrections.map(item => `<article class="entry"><h3>${escape(item.name)} · Report correction (${escape(item.day)})</h3>
-          <p>${escape(item.reason)}</p>
+        ${pending.corrections.map(item => `<article class="entry"><h3>${escape(item.name)} · Report correction</h3>
+          <p>${dateLabel(item.day)} · ${escape(item.reason)}</p>
           <div class="actions">
             <button data-correction="${escape(item.day)}" data-emp="${escape(item.employee)}">Mark correction reviewed</button>
             <button type="button" class="quiet" data-open-emp="${escape(item.employee)}">Inspect</button>
@@ -981,8 +1012,8 @@ async function adminView() {
           </form></article>`).join("")}
       `}
     </section>
-    <section class="card"><h2>Employee directory · ${escape(monthLabel)}</h2>
-      <div class="actions"><button type="button" id="add-employee">Add employee</button></div>
+    <section class="card" data-panel="staff"><div class="record-title"><h2>Employee directory</h2>
+      <button type="button" id="add-employee">Add employee</button></div>
       <div id="profile-editor" hidden></div>
       <div class="filter-row">
         ${input("emp-search", "Search staff", `id="emp-search" type="search" placeholder="Name, ID, HQ, or designation" value="${escape(adminSearch)}"`)}
@@ -1004,18 +1035,17 @@ async function adminView() {
         <tbody id="emp-rows"></tbody>
       </table></div>
     </section>
-    <section id="emp-detail" class="card"><div class="grid">
+    <section id="emp-detail" class="card" data-panel="record"><div class="grid">
       <label>Employee<select id="employee">${employees.map(emp => `<option value="${escape(emp.id)}"${emp.id === selectedEmployee ? " selected" : ""}>${escape(emp.name)} · ${escape(emp.id)}${emp.status === "Blocked" ? " (Blocked)" : ""}</option>`).join("")}</select></label>
-      ${input("month", "Reporting month", `id="month" type="month" value="${escape(selectedMonth)}"`)}
-      ${employee ? `<a class="button" href="/api/export?${escape(params)}">Download employee Excel</a>` : ""}</div>
-      <details><summary>Download monthly Excel</summary>
+      ${employee ? `<a class="button" href="/api/export?${escape(params)}">Download this employee’s Excel</a>` : ""}</div></section>
+    <section class="card" data-panel="export"><h2>Download monthly Excel · ${escape(monthLabel)}</h2>
         <form id="monthly-export" class="form-grid">
           <div class="actions">
             <a class="button" href="/api/export-month?scope=all&amp;month=${escape(selectedMonth)}">All employees</a>
             ${groups.length ? `<label>Saved group<select id="export-group"><option value="">Choose a group</option>
               ${groups.map(group => `<option value="${escape(group.name)}">${escape(group.name)}</option>`).join("")}</select></label>` : ""}
           </div>
-          <fieldset class="grid"><legend>Select employees</legend>
+          <fieldset class="grid checks"><legend>Select employees</legend>
             ${employees.map(emp => `<label><input type="checkbox" name="employee" value="${escape(emp.id)}"> ${escape(emp.name)}</label>`).join("")}
           </fieldset>
           <div class="actions"><button>Download selected</button></div>
@@ -1024,9 +1054,9 @@ async function adminView() {
             <button type="button" id="save-export-group">Save group</button>
           </details>
         </form>
-      </details>
     </section>
-    ${currentEmp ? `<section class="card"><h2>Access &amp; reporting line</h2>
+    ${currentEmp ? `<div data-panel="record">${workSummarySection(rows, monthCalendar(rows, selectedMonth))}</div>
+    <section class="card" data-panel="record"><h2>Access and reporting line</h2>
       <p>${escape(currentEmp.designation)} · ${escape(currentEmp.headquarters)} · ${escape(currentEmp.email)} · Access: <strong>${escape(currentEmp.status)}</strong></p>
       <div class="grid">
         <form id="hierarchy-form" class="actions">
@@ -1044,7 +1074,7 @@ async function adminView() {
       </div>
       <small class="muted">Deactivating an employee signs them out and preserves their historical records.</small>
     </section>
-    <section class="card"><details><summary>Leave allowances and loss of pay</summary>
+    <section class="card" data-panel="record"><details><summary>Leave allowances and loss of pay</summary>
       <form id="leave-setup" class="form-grid">
         <fieldset class="grid"><legend>Annual allowances for ${leave.year}</legend>
           ${leaveCategories.map(key => input(key, key, `type="number" min="0" max="366" step="0.5" value="${leave.categories[key]?.allowance ?? ""}"`)).join("")}
@@ -1054,8 +1084,9 @@ async function adminView() {
         <p class="muted">Leave a value blank to show it as pending. Enter zero to confirm none.</p>
         <div><button>Save leave figures</button></div>
       </form></details></section>
-    <section class="card"><h2>Monthly records · ${escape(currentEmp.name)}</h2><p>Regular leave used ${leaveTotals(rows, "Regular Leave")} days · Probation leave ${leaveTotals(rows, "Leave During Probation")} days</p>
+    <section class="card" data-panel="record"><h2>Monthly records · ${escape(currentEmp.name)}</h2><p class="muted">Regular leave this month: ${days(leaveTotals(rows, "Regular Leave"))}. Probation leave: ${days(leaveTotals(rows, "Leave During Probation"))}.</p>
     ${history(rows, true)}</section>` : ""}`;
+  showAdminPanel(adminPanel);
   const exportForm = document.querySelector("#monthly-export");
   const exportGroup = document.querySelector("#export-group");
   exportGroup?.addEventListener("change", () => {
@@ -1078,7 +1109,7 @@ async function adminView() {
       await api("/api/reporting-group", { name: data.get("group-name"), employees: data.getAll("employee") });
       await adminView();
       message("Reporting group saved.");
-    } catch (error) { message(error.message); }
+    } catch (error) { message(error.message, true); }
   };
   const editor = document.querySelector("#profile-editor");
   function openProfileEditor(profile) {
@@ -1094,8 +1125,9 @@ async function adminView() {
         ...Object.fromEntries(data), action: profile ? "edit" : "add", ticket: data.has("ticket")
       });
       selectedEmployee = result.id;
+      adminPanel = "record";
       await adminView();
-      document.querySelector("#emp-detail")?.scrollIntoView();
+      scrollTo(0, 0);
       message(profile ? "Employee updated." : "Employee added.");
     });
   }
@@ -1103,8 +1135,11 @@ async function adminView() {
   document.querySelector("#edit-employee")?.addEventListener("click", async () => {
     try {
       const profile = await api("/api/employee-profile?" + new URLSearchParams({ employee }));
-      if (request === updateId) openProfileEditor(profile);
-    } catch (error) { message(error.message); }
+      if (request !== updateId) return;
+      showAdminPanel("staff");
+      openProfileEditor(profile);
+      editor.scrollIntoView({ block: "center" });
+    } catch (error) { message(error.message, true); }
   });
   const empBody = document.querySelector("#emp-rows");
   const filterSelect = document.querySelector("#emp-filter");
@@ -1112,11 +1147,12 @@ async function adminView() {
   function bindOpenButtons(scope = app) {
     scope.querySelectorAll("[data-open-emp]").forEach(button => button.onclick = async () => {
       selectedEmployee = button.dataset.openEmp;
+      adminPanel = "record";
       try {
         message("");
         await adminView();
-        document.querySelector("#emp-detail")?.scrollIntoView({ behavior: "smooth" });
-      } catch (error) { message(error.message); }
+        scrollTo(0, 0);
+      } catch (error) { message(error.message, true); }
     });
   }
   const reportedDate = new Intl.DateTimeFormat("en-IN", {
@@ -1139,12 +1175,12 @@ async function adminView() {
     });
     empBody.innerHTML = visible.map(emp => `<tr class="${emp.id === selectedEmployee ? "row-selected" : ""}">
       <td><strong>${escape(emp.name)}</strong><br><small>${escape(emp.id)}</small></td>
-      <td>${escape(emp.designation)}<br><small>${escape(emp.headquarters)}</small></td>
-      <td>${escape(emp.manager_name || "—")}</td>
-      <td>${emp.days_worked} worked · ${emp.leave_days} leave${emp.pending_items ? `<br><span class="badge badge-pending">${emp.pending_items} pending</span>` : ""}</td>
-      <td><span class="badge ${emp.status === "Blocked" ? "badge-blocked" : ""}">${escape(emp.activity)}</span><br>
+      <td data-l="Role">${escape(emp.designation)}<br><small>${escape(emp.headquarters)}</small></td>
+      <td data-l="Reports to">${escape(emp.manager_name || "Not set")}</td>
+      <td data-l="Month">${emp.days_worked} worked · ${emp.leave_days} leave${emp.pending_items ? `<br><span class="badge badge-pending">${emp.pending_items} pending</span>` : ""}</td>
+      <td data-l="Status"><span class="badge ${emp.status === "Blocked" ? "badge-blocked" : emp.activity === "Inactive" ? "badge-neutral" : ""}">${escape(emp.activity)}</span><br>
         <small>${emp.profile_confirmed ? "Profile confirmed" : "Profile pending"}${emp.status === "Blocked" ? " · Access blocked" : ""}</small></td>
-      <td>${emp.last_reported_at ? escape(reportedDate.format(new Date(emp.last_reported_at))) + " IST" :
+      <td data-l="Last report">${emp.last_reported_at ? escape(reportedDate.format(new Date(emp.last_reported_at))) + " IST" :
         emp.historical_leave_day ? escape(dateLabel(emp.historical_leave_day)) + " leave · Time unavailable" : "No reports"}</td>
       <td><button type="button" class="quiet" data-open-emp="${escape(emp.id)}">Manage</button></td>
     </tr>`).join("") || '<tr><td colspan="7" class="muted">No matching employees.</td></tr>';
@@ -1173,13 +1209,13 @@ async function adminView() {
       await api("/api/employee-access", { employee, status: nextStatus });
       await adminView();
       message(nextStatus === "Blocked" ? "Employee deactivated." : "Employee reactivated.");
-    } catch (error) { message(error.message); } finally { button.disabled = false; }
+    } catch (error) { message(error.message, true); } finally { button.disabled = false; }
   });
   for (const [id, update] of [["employee", value => { selectedEmployee = value; }], ["month", value => { selectedMonth = value; }]]) {
     document.querySelector("#" + id).onchange = async event => {
       if (!event.target.value) return;
       update(event.target.value);
-      try { message(""); await adminView(); } catch (error) { message(error.message); }
+      try { message(""); await adminView(); } catch (error) { message(error.message, true); }
     };
   }
   app.querySelectorAll("[data-review]").forEach(button => button.onclick = async () => {
@@ -1188,7 +1224,7 @@ async function adminView() {
       await api("/api/review", { employee: button.dataset.emp || employee, day: button.dataset.day, decision: button.dataset.review });
       await adminView();
       message("Ticket review saved.");
-    } catch (error) { message(error.message); } finally { button.disabled = false; }
+    } catch (error) { message(error.message, true); } finally { button.disabled = false; }
   });
   for (const [selector, path, payload, success] of [
     ["[data-town]", "/api/town-review", button => ({ employee: button.dataset.emp || employee, day: button.dataset.day, decision: button.dataset.town }), "Town review saved."],
@@ -1200,7 +1236,7 @@ async function adminView() {
         await api(path, payload(button));
         await adminView();
         message(success);
-      } catch (error) { message(error.message); } finally { button.disabled = false; }
+      } catch (error) { message(error.message, true); } finally { button.disabled = false; }
     });
   }
   for (const [selector, path, key, field] of [
@@ -1215,18 +1251,83 @@ async function adminView() {
   }
 }
 
+function navigation(active) {
+  const admin = session?.role === "admin";
+  const items = !active ? [] : admin ?
+    [["overview", "Overview"], ["staff", "Staff"], ["record", "Employee record"], ["export", "Excel export"]] :
+    [["home", "Home"], ["report", "Daily report"], ["leave", "Leave"], ...(session.team?.length ? [["team", "Team"]] : [])];
+  nav.hidden = !items.length;
+  nav.innerHTML = items.map(([id, label]) =>
+    `<button type="button" data-nav="${id}"${id === active ? ' aria-current="page"' : ""}>${label}</button>`).join("");
+  document.querySelector("#who").textContent = (admin ? session.admin?.name : session?.employee?.name) || "";
+  nav.onclick = async event => {
+    const target = event.target.closest("[data-nav]")?.dataset.nav;
+    if (!target) return;
+    message("");
+    if (admin) return showAdminPanel(target);
+    try {
+      await ({ home: dashboard, report: () => employeeView(), leave: () => employeeView("leave"), team: teamView })[target]();
+      scrollTo(0, 0);
+    } catch (error) { message(error.message, true); }
+  };
+}
+
+function showAdminPanel(panel) {
+  adminPanel = panel;
+  app.querySelectorAll("[data-panel]").forEach(section => { section.hidden = section.dataset.panel !== panel; });
+  navigation(panel);
+}
+
+function plural(count, noun) {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+function days(count) {
+  return plural(count, "day");
+}
+
+function chip(text, tone = "") {
+  return `<span class="badge ${tone}">${escape(text)}</span>`;
+}
+
+function reviewTone(status) {
+  return status === "Approved" || status === "Reviewed" ? "" : status === "Rejected" ? "badge-blocked" : "badge-pending";
+}
+
+function monthCalendar(rows, month, { joined = null, open = [] } = {}) {
+  const records = new Map(rows.map(row => [row.day, row]));
+  const first = new Date(month + "-01T00:00:00Z");
+  const count = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
+  const used = new Set();
+  const cells = Array.from({ length: count }, (_, index) => {
+    const day = `${month}-${String(index + 1).padStart(2, "0")}`;
+    const row = records.get(day) || {};
+    const off = dayOff(day);
+    const [state, label] = row.leave_record ? ["leave", "Leave"] : row.claim ? ["worked", "Worked"] :
+      row.started ? ["open", "Not submitted"] : off ? ["off", off] : joined && day >= joined && day < session.today ?
+        ["missed", "No report"] : ["", ""];
+    if (state) used.add(state);
+    const detail = `${dateLabel(day)}${label ? ", " + label : ""}`;
+    const attributes = `class="day ${state}${day === session.today ? " today" : ""}" title="${escape(detail)}"`;
+    const number = `<span aria-hidden="true">${index + 1}</span><span class="sr-only">${escape(detail)}</span>`;
+    return open.includes(day) ? `<li><button type="button" data-day-open="${day}" ${attributes}>${number}</button></li>` :
+      `<li><span ${attributes}>${number}</span></li>`;
+  });
+  const legend = [["worked", "Worked"], ["leave", "Leave"], ["open", "Not submitted"], ["missed", "No report"], ["off", "Closed"]];
+  return `<div class="calendar">
+    <div class="weekdays" aria-hidden="true">${["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map(day => `<span>${day}</span>`).join("")}</div>
+    <ol style="--lead:${(first.getUTCDay() + 6) % 7 + 1}">${cells.join("")}</ol>
+    <p class="legend">${legend.filter(([state]) => used.has(state)).map(([state, label]) =>
+      `<span><i class="day ${state}"></i>${label}</span>`).join("")}</p></div>`;
+}
+
 async function boot() {
   app.setAttribute("aria-busy", "true");
   try {
     session = await api("/api/session");
     logout.hidden = !session.role;
-    if (!session.role) {
-      if (!session.holiday) return welcome();
-      app.innerHTML = dayOffCard(session.today, session.holiday) +
-        '<div class="actions"><button id="holiday-sign-in" class="quiet">Sign in</button></div>';
-      document.querySelector("#holiday-sign-in").onclick = signedOut;
-      return;
-    }
+    navigation();
+    if (!session.role) return await signedOut();
     const pendingEvidence = sessionStorage.getItem("evidence");
     if (pendingEvidence && location.pathname === "/") {
       sessionStorage.removeItem("evidence");
@@ -1246,9 +1347,9 @@ async function boot() {
       return;
     }
     if (session.role === "admin") await adminView();
-    else if (session.onboarding) welcome();
+    else if (session.onboarding) await dashboard();
     else confirmProfile();
-  } catch (error) { message(error.message); } finally { app.setAttribute("aria-busy", "false"); }
+  } catch (error) { message(error.message, true); } finally { app.setAttribute("aria-busy", "false"); }
 }
 
 logout.onclick = async () => {
@@ -1256,7 +1357,7 @@ logout.onclick = async () => {
     const response = await fetch("/auth/logout", { method: "POST" });
     if (!response.ok) throw new Error("Sign-out failed.");
     location.assign("/");
-  } catch (error) { message(error.message); }
+  } catch (error) { message(error.message, true); }
 };
 
 boot();

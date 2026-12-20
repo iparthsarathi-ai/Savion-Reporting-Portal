@@ -1,8 +1,11 @@
+import { Figtree } from "next/font/google";
 import "./globals.css";
 
+const figtree = Figtree({subsets: ["latin"], display: "swap", variable: "--font"});
+
 export const metadata = { title: "Savion Reporting Portal" };
-export const viewport = { themeColor: "#18446b" };
+export const viewport = { themeColor: "#023f46" };
 
 export default function RootLayout({children}) {
-  return <html lang="en"><body>{children}</body></html>;
+  return <html lang="en" className={figtree.variable}><body>{children}</body></html>;
 }

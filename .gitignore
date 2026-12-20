@@ -3,3 +3,8 @@ node_modules/
 .env*
 .savion/
 Input/
+
+.vercel/
+.backup-*/
+.claude/
+REPORT.md
