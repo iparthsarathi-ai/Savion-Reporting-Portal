@@ -1,4 +1,11 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import Script from "next/script";
+
+// A new address for every change, so browsers never pair an old script with a new page.
+const scriptVersion = () => createHash("sha256")
+  .update(readFileSync(join(process.cwd(), "public", "portal.js"))).digest("hex").slice(0, 12);
 
 export default function Portal() {
   return <>
@@ -18,6 +25,6 @@ export default function Portal() {
       <div id="app" aria-busy="true"><p className="loading">Loading your portal…</p></div>
     </main>
     <p id="notice" role="status" aria-live="polite" />
-    <Script src="/portal.js" strategy="afterInteractive" />
+    <Script src={`/portal.js?v=${scriptVersion()}`} strategy="afterInteractive" />
   </>;
 }
