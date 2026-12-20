@@ -280,3 +280,14 @@ body:has(.submit-bar) #notice { bottom: 7.5rem; }
 .card > .record-title h2 { margin: 0; }
 .sign-in-form .logo { display: block; width: auto; height: 9rem; margin: 0 auto 1.75rem; }
 @media (max-width: 40rem) { .brand { font-size: 1rem; } .brand img { height: 2.4rem; } .sign-in-form .logo { height: 7.5rem; } }
+
+/* Loader */
+body.busy::before { content: ""; position: fixed; inset: 0 0 auto; z-index: 20; height: 3px; background: linear-gradient(90deg, transparent, var(--leaf-500) 35%, var(--sky-500) 65%, transparent) 0 0 / 50% 100% no-repeat; animation: slide 1.1s linear .15s infinite backwards; }
+body.saving #app, body.saving .top, body.saving dialog { pointer-events: none; }
+.spin::before, #saving::before { content: ""; flex: none; width: 1.05em; height: 1.05em; margin-right: .6em; border: 2.5px solid; border-right-color: transparent; border-radius: 50%; animation: turn .7s linear infinite; }
+#saving { position: fixed; inset: auto 1rem 1.25rem; z-index: 11; display: flex; align-items: center; width: fit-content; margin: 0 auto; padding: .85rem 1.25rem; border-radius: .8rem; background: var(--teal-900); color: #fff; font-weight: 600; box-shadow: 0 8px 28px #012b304d; }
+#saving:empty { display: none; }
+body:has(.submit-bar) #saving { bottom: 7.5rem; }
+@keyframes turn { to { transform: rotate(1turn); } }
+@keyframes slide { from { background-position: -100% 0; } to { background-position: 200% 0; } }
+@media (prefers-reduced-motion: reduce) { .spin::before, #saving::before { animation-duration: 2.5s; } body.busy::before { animation: none; background-size: 100% 100%; } }

@@ -16,7 +16,45 @@ const profileLabels = {
   Outstation: "Outstation full-day D.A. (₹)", bike: "Bike T.A. (₹/km)", bus_train: "Bus and train T.A. (₹/km)"
 };
 
+// Loader: a bar for every request, plus a button spinner and label while data is being saved.
+let requests = 0, settle, pressed;
+const saving = document.querySelector("#saving");
+document.addEventListener("click", event => { pressed = event.target.closest("button"); }, true);
+
+function savingLabel(path, data) {
+  if (path === "/auth/phone-lookup") return "";
+  if (path === "/auth/code") return "Signing in…";
+  if (path === "/auth/logout") return "Signing out…";
+  if (data?.action === "preview") return "Checking your report…";
+  return data?.action === "checkout" ? "Submitting your report…" : "Saving…";
+}
+
+async function track(label, work) {
+  clearTimeout(settle);
+  requests++;
+  document.body.classList.add("busy");
+  if (label) {
+    message("");
+    saving.textContent = label;
+    document.body.classList.add("saving");
+    pressed?.classList.add("spin");
+  }
+  try { return await work(); }
+  finally {
+    // Saving is followed by a refresh, so wait a moment before clearing the loader.
+    if (--requests === 0) settle = setTimeout(() => {
+      document.body.classList.remove("busy", "saving");
+      saving.textContent = "";
+      document.querySelectorAll(".spin").forEach(button => button.classList.remove("spin"));
+    }, 60);
+  }
+}
+
 async function api(path, data) {
+  return track(data === undefined ? "" : savingLabel(path, data), () => request(path, data));
+}
+
+async function request(path, data) {
   const response = await fetch(path, data === undefined ? {} : {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data)
   });
@@ -1354,7 +1392,7 @@ async function boot() {
 
 logout.onclick = async () => {
   try {
-    const response = await fetch("/auth/logout", { method: "POST" });
+    const response = await track(savingLabel("/auth/logout"), () => fetch("/auth/logout", { method: "POST" }));
     if (!response.ok) throw new Error("Sign-out failed.");
     location.assign("/");
   } catch (error) { message(error.message, true); }

@@ -24,6 +24,7 @@ export default function Portal() {
     <main className="shell">
       <div id="app" aria-busy="true"><p className="loading">Loading your portal…</p></div>
     </main>
+    <p id="saving" role="status" aria-live="polite" />
     <p id="notice" role="status" aria-live="polite" />
     <Script src={`/portal.js?v=${scriptVersion()}`} strategy="afterInteractive" />
   </>;
