@@ -20,7 +20,7 @@ Set these values in `.env.local` or your deployment environment. The directories
 | Setting | Purpose |
 | --- | --- |
 | `SAVION_DATA` | Existing SQLite file. Defaults to `.savion/reporting.sqlite3`. |
-| `SAVION_INPUT` | Directory containing the employee workbook and optional holiday, territory and doctor configuration. Defaults to `Input`. |
+| `SAVION_INPUT` | Directory containing the employee workbook and optional holiday and territory configuration. Defaults to `Input`. |
 | `SAVION_ORIGIN` | Public HTTPS origin for sign-in, cookies, and links in exports. For local testing, this can be `http://localhost:3000`. |
 | `SAVION_ROSTER` | Optional absolute path to the initial Excel roster. |
 | `SAVION_TERRITORY_ROSTER` | Optional absolute path to a separate territory workbook. |

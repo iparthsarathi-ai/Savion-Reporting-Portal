@@ -516,6 +516,7 @@ function checkout(employee, day) {
       <button type="submit" data-intent="preview">Review</button></div></div>`;
   const doctorFields = `<fieldset class="form-grid"><legend>Doctors visited</legend>
     ${input("doctor-name", "Doctor name", 'maxlength="120" autocomplete="off"')}
+    <ul id="doctor-matches" class="picker-list" aria-label="Assigned doctors" hidden></ul>
     <div class="actions">
       <span>Doctor location · <strong id="doctor-default-location"></strong></span>
       <button type="button" class="quiet" id="edit-doctor-location" aria-expanded="false"
@@ -612,6 +613,45 @@ function doctorPicker(form, employee, saved) {
     ...(session.territories?.Outstation || [])]);
   form.querySelector("#doctor-location-suggestions").replaceChildren(
     ...[...suggestions].filter(Boolean).map(town => new Option(town, town)));
+  const matches = form.querySelector("#doctor-matches");
+  let lookup = 0, timer;
+  function clearMatches() {
+    lookup++;
+    clearTimeout(timer);
+    matches.replaceChildren();
+    matches.hidden = true;
+  }
+  name.addEventListener("input", () => {
+    clearMatches();
+    status.textContent = "";
+    const query = name.value.trim();
+    if (!query) return;
+    const current = lookup;
+    timer = setTimeout(async () => {
+      try {
+        const results = await api("/api/doctors?" + new URLSearchParams({q: query}));
+        if (lookup !== current || !form.isConnected) return;
+        for (const doctor of results) {
+          const item = document.createElement("li");
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "quiet";
+          button.textContent = doctor.name + " · " + doctor.location + " · #" + doctor.client_id;
+          button.onclick = () => {
+            name.value = doctor.name;
+            clearMatches();
+            form.querySelector("#add-doctor").focus();
+          };
+          item.append(button);
+          matches.append(item);
+        }
+        matches.hidden = !results.length;
+        if (!results.length) status.textContent = "No assigned match. You can enter this visit manually.";
+      } catch {
+        if (lookup === current) status.textContent = "Doctor suggestions are unavailable. You can enter this visit manually.";
+      }
+    }, 180);
+  });
   function workLocation() {
     if (form.hasAttribute("data-office") || fields.category.value === "HQ") return employee.headquarters;
     const town = fields.town.value;
@@ -651,6 +691,7 @@ function doctorPicker(form, employee, saved) {
       return message("This doctor is already on your visit list.");
     }
     const previous = visits.length;
+    clearMatches();
     visits.push(doctor);
     updateCount(previous);
     name.value = location.value = "";
@@ -989,7 +1030,7 @@ async function adminView() {
   if (!employees.some(emp => emp.id === selectedEmployee)) selectedEmployee = employees[0]?.id;
   const employee = selectedEmployee;
   const currentEmp = employees.find(emp => emp.id === employee);
-  const managerChoices = employees.filter(emp => emp.rank > (currentEmp?.rank || 0));
+  const managerChoices = [...overview.officeManagers, ...employees.filter(emp => emp.rank > (currentEmp?.rank || 0))];
   const params = query(selectedMonth, employee);
   const [rows, leave] = employee
     ? await Promise.all([api("/api/month?" + params), api("/api/leave-summary?" + params)])
@@ -1151,7 +1192,7 @@ async function adminView() {
   };
   const editor = document.querySelector("#profile-editor");
   function openProfileEditor(profile) {
-    editor.innerHTML = employeeProfileForm(profile, employees);
+    editor.innerHTML = employeeProfileForm(profile, [...overview.officeManagers.map(emp => ({...emp, rank: Infinity})), ...employees]);
     editor.hidden = false;
     editor.querySelector("input:not([readonly])").focus();
     editor.querySelector("#cancel-profile").onclick = () => {
